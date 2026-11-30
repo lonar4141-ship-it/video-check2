@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Покадровый разбор видео</title>
+<style>
+  :root{
+    --bg:#15171c; --panel:#1d2027; --panel2:#262a33; --line:#323744;
+    --text:#e8eaf0; --muted:#8b92a3; --accent:#4cc3ff; --accent-ink:#04202e; --warn:#ffb454;
+    color-scheme: dark;
+  }
+  @media (prefers-color-scheme: light){
+    :root{ --bg:#eef0f4; --panel:#fff; --panel2:#f1f3f7; --line:#d6dae3; --text:#1b1e26; --muted:#5d6577; --accent:#0a7fc2; --accent-ink:#fff; --warn:#b36a00; color-scheme: light; }
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0}
+  body{background:var(--bg);color:var(--text);font:15px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;min-height:100vh}
+  .mono{font-family:ui-monospace,"JetBrains Mono","SF Mono",Consolas,monospace;font-variant-numeric:tabular-nums}
+  header{display:flex;align-items:center;gap:12px;padding:12px 20px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+  header h1{font-size:17px;margin:0;font-weight:650;letter-spacing:.2px}
+  header .hint{color:var(--muted);font-size:13px;margin-left:auto}
+  main{max-width:1280px;margin:0 auto;padding:18px;display:grid;gap:16px;grid-template-columns:minmax(0,1fr) 340px}
+  @media (max-width:980px){ main{grid-template-columns:1fr} }
+  .panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px}
+  .stage{position:relative;background:#000;border-radius:8px;overflow:hidden;aspect-ratio:16/9;display:grid;place-items:center}
+  video{max-width:100%;max-height:100%;width:100%;height:100%;object-fit:contain;display:none}
+  .drop{position:absolute;inset:0;display:grid;place-items:center;text-align:center;padding:20px;color:var(--muted);cursor:pointer;border:2px dashed var(--line);border-radius:8px;margin:10px}
+  .drop.over{border-color:var(--accent);color:var(--text)}
+  .drop b{color:var(--text);display:block;font-size:18px;margin-bottom:6px}
+  .loaded video{display:block} .loaded .drop{display:none}
+
+  .clock{display:flex;align-items:flex-end;gap:2px;justify-content:center;padding:14px 0 6px;flex-wrap:wrap}
+  .seg{text-align:center;min-width:64px}
+  .seg .n{font-size:clamp(34px,6vw,58px);font-weight:600;line-height:1;letter-spacing:-1px}
+  .seg .l{font-size:12px;color:var(--muted);margin-top:4px}
+  .sep{font-size:clamp(28px,5vw,48px);color:var(--muted);line-height:1;padding-bottom:18px}
+  .seg.ms .n{color:var(--accent)}
+  .meta{display:flex;justify-content:center;gap:18px;color:var(--muted);font-size:13px;flex-wrap:wrap;padding-bottom:8px}
+  .meta b{color:var(--text);font-weight:600}
+
+  input[type=range]{width:100%;accent-color:var(--accent);height:28px;margin:4px 0}
+  button,select,input[type=number]{font:inherit;color:var(--text);background:var(--panel2);border:1px solid var(--line);border-radius:7px;padding:8px 12px}
+  button{cursor:pointer;transition:background .12s,border-color .12s}
+  button:hover{border-color:var(--accent)}
+  button:active{transform:translateY(1px)}
+  button.primary{background:var(--accent);color:var(--accent-ink);border-color:var(--accent);font-weight:600}
+  :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  .row.center{justify-content:center}
+  .transport button{min-width:48px}
+  h2{font-size:13px;margin:0 0 10px;color:var(--muted);font-weight:600}
+  .side{display:grid;gap:16px;align-content:start}
+  .jump{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+  .jump button{padding:12px;font-weight:600}
+  .field{display:flex;gap:8px;margin-bottom:10px}
+  .field input{flex:1;min-width:0;font-size:18px}
+  .field select{min-width:130px}
+  label.small{font-size:13px;color:var(--muted);display:flex;align-items:center;gap:8px}
+  label.small input,label.small select{width:90px}
+  .status{font-size:12px;color:var(--warn);min-height:16px}
+
+  #frames{grid-column:1/-1}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:10px;margin-top:12px}
+  .th{position:relative;background:var(--panel2);border:1px solid var(--line);border-radius:7px;overflow:hidden;cursor:pointer;padding:0;text-align:left}
+  .th canvas{display:block;width:100%;height:auto}
+  .th .cap{padding:5px 7px;font-size:11.5px;color:var(--muted);display:flex;justify-content:space-between}
+  .th.cur{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+  .th .cap b{color:var(--text);font-weight:600}
+  kbd{background:var(--panel2);border:1px solid var(--line);border-radius:4px;padding:1px 6px;font:12px ui-monospace,monospace}
+  .keys{font-size:13px;color:var(--muted);display:grid;gap:6px}
+  @media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Покадровый разбор видео</h1>
+  <span class="hint">Видео не загружается на сервер — всё работает в вашем браузере</span>
+</header>
+
+<main>
+  <section>
+    <div class="panel">
+      <div class="stage" id="stage">
+        <video id="v" playsinline preload="auto"></video>
+        <label class="drop" id="drop" for="file">
+          <div><b>Выберите видео или перетащите сюда</b>MP4, WebM, MOV — что поддерживает ваш браузер</div>
+        </label>
+      </div>
+      <input type="file" id="file" accept="video/*" hidden>
+
+      <div class="clock mono" aria-live="off">
+        <div class="seg"><div class="n" id="h">00</div><div class="l">часы</div></div><div class="sep">:</div>
+        <div class="seg"><div class="n" id="m">00</div><div class="l">минуты</div></div><div class="sep">:</div>
+        <div class="seg"><div class="n" id="s">00</div><div class="l">секунды</div></div><div class="sep">.</div>
+        <div class="seg ms"><div class="n" id="ms">000</div><div class="l">миллисекунды</div></div>
+      </div>
+      <div class="meta mono">
+        <span>Кадр <b id="fr">0</b> из <b id="frTotal">0</b></span>
+        <span>Длительность <b id="dur">—</b></span>
+        <span>Всего мс: <b id="totalMs">0</b></span>
+      </div>
+
+      <input type="range" id="seek" min="0" max="0" step="1" value="0" disabled aria-label="Позиция видео">
+
+      <div class="row center transport" style="margin-top:6px">
+        <button id="b10m" title="−10 кадров (Shift+←)" disabled>« 10</button>
+        <button id="bPrev" title="Предыдущий кадр (←)" disabled>‹ кадр</button>
+        <button id="bPlay" class="primary" title="Пуск / пауза (Пробел)" disabled>▶ Пуск</button>
+        <button id="bNext" title="Следующий кадр (→)" disabled>кадр ›</button>
+        <button id="b10p" title="+10 кадров (Shift+→)" disabled>10 »</button>
+      </div>
+    </div>
+  </section>
+
+  <aside class="side">
+    <div class="panel">
+      <h2>Сдвиг на точное время</h2>
+      <div class="field">
+        <input type="number" id="amt" value="100" min="0" step="any" class="mono" aria-label="Сколько сдвинуть">
+        <select id="unit" aria-label="Единица">
+          <option value="1">миллисекунды</option>
+          <option value="1000">секунды</option>
+          <option value="60000">минуты</option>
+        </select>
+      </div>
+      <div class="jump">
+        <button id="back" disabled title="A">− Назад</button>
+        <button id="fwd" disabled title="D">Вперёд +</button>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <button data-q="1">1 мс</button><button data-q="10">10 мс</button><button data-q="100">100 мс</button><button data-q="1000">1 с</button><button data-q="10000">10 с</button>
+      </div>
+    </div>
+
+    <div class="panel">
+      <h2>Частота кадров и скорость</h2>
+      <div class="row">
+        <label class="small">Кадров/с <input type="number" id="fps" value="30" min="1" max="240" step="any" class="mono"></label>
+        <button id="detect" disabled>Определить</button>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <label class="small">Скорость
+          <select id="rate">
+            <option value="0.1">0.1×</option><option value="0.25">0.25×</option><option value="0.5">0.5×</option>
+            <option value="1" selected>1×</option><option value="2">2×</option>
+          </select>
+        </label>
+        <button id="shot" disabled>Сохранить кадр (PNG)</button>
+      </div>
+      <div class="status" id="status"></div>
+    </div>
+
+    <div class="panel keys">
+      <h2>Горячие клавиши</h2>
+      <div><kbd>Пробел</kbd> пуск / пауза</div>
+      <div><kbd>←</kbd> <kbd>→</kbd> один кадр, с <kbd>Shift</kbd> — десять</div>
+      <div><kbd>A</kbd> <kbd>D</kbd> сдвиг назад / вперёд на заданное время</div>
+    </div>
+  </aside>
+
+  <section class="panel" id="frames">
+    <h2>Разбивка на кадры</h2>
+    <div class="row">
+      <label class="small">Начать с текущего кадра, показать <input type="number" id="cnt" value="24" min="1" max="200" class="mono"> кадров</label>
+      <label class="small">шаг (кадров) <input type="number" id="stepF" value="1" min="1" class="mono"></label>
+      <button id="split" class="primary" disabled>Разбить на кадры</button>
+      <button id="clear" disabled>Очистить</button>
+    </div>
+    <div class="status" id="splitStatus"></div>
+    <div class="grid" id="grid"></div>
+  </section>
+</main>
+
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const v = $('v'), stage = $('stage'), seek = $('seek'), fpsIn = $('fps');
+  const ctrls = ['seek','b10m','bPrev','bPlay','bNext','b10p','back','fwd','detect','shot','split'];
+  let fps = 30, dur = 0, objUrl = null, fileName = 'video';
+
+  const pad = (n, l) => String(n).padStart(l, '0');
+  const setStatus = t => $('status').textContent = t || '';
+  const frameOf = t => Math.floor(t * fps + 1e-6);
+
+  function fmt(t){
+    const total = Math.max(0, Math.round(t * 1000));
+    return { h: Math.floor(total / 3600000), m: Math.floor(total / 60000) % 60, s: Math.floor(total / 1000) % 60, ms: total % 1000, total };
+  }
+  function fmtShort(t){ const x = fmt(t); return `${pad(x.h,2)}:${pad(x.m,2)}:${pad(x.s,2)}.${pad(x.ms,3)}`; }
+
+  function render(){
+    const t = v.currentTime, x = fmt(t);
+    $('h').textContent = pad(x.h,2); $('m').textContent = pad(x.m,2);
+    $('s').textContent = pad(x.s,2); $('ms').textContent = pad(x.ms,3);
+    $('totalMs').textContent = x.total.toLocaleString('ru-RU');
+    $('fr').textContent = frameOf(t).toLocaleString('ru-RU');
+    if (document.activeElement !== seek) seek.value = x.total;
+    document.querySelectorAll('.th').forEach(el => el.classList.toggle('cur', +el.dataset.f === frameOf(t)));
+  }
+  function loop(){ render(); requestAnimationFrame(loop); }
+
+  function goTo(t){
+    if (!dur) return;
+    v.pause(); $('bPlay').textContent = '▶ Пуск';
+    v.currentTime = Math.min(Math.max(0, t), dur);
+  }
+  function stepFrames(n){
+    const f = frameOf(v.currentTime) + n;
+    goTo(Math.min((f + 0.5) / fps, dur));
+  }
+  function stepTime(sign){
+    const a = parseFloat($('amt').value);
+    if (!isFinite(a)) return;
+    goTo(v.currentTime + sign * a * parseFloat($('unit').value) / 1000);
+  }
+
+  function load(file){
+    if (!file || !file.type.startsWith('video/')) { setStatus('Это не видеофайл.'); return; }
+    if (objUrl) URL.revokeObjectURL(objUrl);
+    objUrl = URL.createObjectURL(file); fileName = file.name.replace(/\.[^.]+$/, '');
+    v.src = objUrl; v.muted = true; setStatus('Загрузка…');
+    $('grid').innerHTML = '';
+  }
+  v.addEventListener('loadedmetadata', () => {
+    dur = v.duration;
+    seek.max = Math.round(dur * 1000);
+    ctrls.forEach(id => $(id).disabled = false); $('clear').disabled = false;
+    stage.classList.add('loaded');
+    $('dur').textContent = fmtShort(dur);
+    setStatus('Определяю частоту кадров…');
+    detectFps();
+  });
+  v.addEventListener('error', () => setStatus('Браузер не смог открыть этот файл. Попробуйте MP4 (H.264) или WebM.'));
+  v.addEventListener('ended', () => $('bPlay').textContent = '▶ Пуск');
+  function updateTotal(){ $('frTotal').textContent = Math.round(dur * fps).toLocaleString('ru-RU'); }
+
+  // Автоопределение FPS через requestVideoFrameCallback
+  function detectFps(){
+    if (!('requestVideoFrameCallback' in v)) { setStatus('Автоопределение недоступно в этом браузере — введите частоту кадров вручную.'); updateTotal(); return; }
+    const start = v.currentTime, times = [];
+    let stopped = false;
+    const finish = () => {
+      if (stopped) return; stopped = true;
+      v.pause(); v.currentTime = start; $('bPlay').textContent = '▶ Пуск';
+      const d = [];
+      for (let i = 1; i < times.length; i++){ const x = times[i] - times[i-1]; if (x > 0.0005) d.push(x); }
+      if (d.length >= 3){
+        d.sort((a,b) => a - b);
+        const med = d[Math.floor(d.length / 2)], raw = 1 / med;
+        fps = Math.abs(raw - Math.round(raw)) < 0.05 ? Math.round(raw) : +raw.toFixed(3);
+        const known = [23.976, 24, 25, 29.97, 30, 48, 50, 59.94, 60, 120];
+        const near = known.find(k => Math.abs(k - raw) < 0.15); if (near) fps = near;
+        fpsIn.value = fps; setStatus(`Частота кадров определена: ${fps} к/с. Если неверно — поправьте вручную.`);
+      } else setStatus('Не удалось определить частоту кадров, стоит 30. Введите вручную.');
+      updateTotal(); render();
+    };
+    const cb = (now, md) => { times.push(md.mediaTime); if (times.length < 14 && !stopped) v.requestVideoFrameCallback(cb); else finish(); };
+    v.requestVideoFrameCallback(cb);
+    v.playbackRate = 1;
+    v.play().catch(() => finish());
+    setTimeout(finish, 1500);
+  }
+
+  // Управление
+  $('file').addEventListener('change', e => load(e.target.files[0]));
+  const drop = $('drop');
+  ['dragover','dragenter'].forEach(ev => document.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('over'); }));
+  ['dragleave','drop'].forEach(ev => document.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('over'); }));
+  document.addEventListener('drop', e => load(e.dataTransfer.files[0]));
+
+  seek.addEventListener('input', () => { v.pause(); $('bPlay').textContent = '▶ Пуск'; v.currentTime = seek.value / 1000; });
+  $('bPlay').onclick = () => { if (v.paused){ v.play(); $('bPlay').textContent = '❚❚ Пауза'; } else { v.pause(); $('bPlay').textContent = '▶ Пуск'; } };
+  $('bPrev').onclick = () => stepFrames(-1);
+  $('bNext').onclick = () => stepFrames(1);
+  $('b10m').onclick = () => stepFrames(-10);
+  $('b10p').onclick = () => stepFrames(10);
+  $('back').onclick = () => stepTime(-1);
+  $('fwd').onclick = () => stepTime(1);
+  document.querySelectorAll('[data-q]').forEach(b => b.onclick = () => {
+    const ms = +b.dataset.q;
+    if (ms >= 1000){ $('unit').value = '1000'; $('amt').value = ms / 1000; } else { $('unit').value = '1'; $('amt').value = ms; }
+  });
+  $('rate').onchange = () => v.playbackRate = parseFloat($('rate').value);
+  $('detect').onclick = () => { setStatus('Определяю…'); detectFps(); };
+  fpsIn.addEventListener('change', () => { const f = parseFloat(fpsIn.value); if (f > 0){ fps = f; updateTotal(); render(); } });
+
+  $('shot').onclick = () => {
+    const c = document.createElement('canvas'); c.width = v.videoWidth; c.height = v.videoHeight;
+    c.getContext('2d').drawImage(v, 0, 0);
+    c.toBlob(b => { const a = document.createElement('a'); a.href = URL.createObjectURL(b);
+      a.download = `${fileName}_${fmtShort(v.currentTime).replace(/[:.]/g,'-')}.png`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000); }, 'image/png');
+  };
+
+  document.addEventListener('keydown', e => {
+    if (!dur || /INPUT|SELECT|TEXTAREA/.test(e.target.tagName) && e.target.type !== 'range') return;
+    const k = e.key;
+    if (k === ' '){ e.preventDefault(); $('bPlay').click(); }
+    else if (k === 'ArrowRight'){ e.preventDefault(); stepFrames(e.shiftKey ? 10 : 1); }
+    else if (k === 'ArrowLeft'){ e.preventDefault(); stepFrames(e.shiftKey ? -10 : -1); }
+    else if (k.toLowerCase() === 'd' || k.toLowerCase() === 'в'){ stepTime(1); }
+    else if (k.toLowerCase() === 'a' || k.toLowerCase() === 'ф'){ stepTime(-1); }
+  });
+
+  // Разбивка на кадры: отдельный скрытый <video>, чтобы не мешать основному
+  let splitting = false, cancel = false;
+  $('split').onclick = async () => {
+    if (splitting){ cancel = true; return; }
+    const count = Math.min(200, Math.max(1, parseInt($('cnt').value) || 24));
+    const step = Math.max(1, parseInt($('stepF').value) || 1);
+    const startF = frameOf(v.currentTime);
+    const grid = $('grid'); grid.innerHTML = '';
+    const sv = document.createElement('video'); sv.muted = true; sv.preload = 'auto'; sv.src = objUrl;
+    await new Promise(r => sv.addEventListener('loadeddata', r, { once: true }));
+    const w = 240, h = Math.round(w * sv.videoHeight / sv.videoWidth);
+    splitting = true; cancel = false; $('split').textContent = 'Остановить';
+    for (let i = 0; i < count; i++){
+      if (cancel) break;
+      const f = startF + i * step, t = (f + 0.5) / fps;
+      if (t > dur) break;
+      $('splitStatus').textContent = `Готово ${i} из ${count}…`;
+      await new Promise(r => { sv.addEventListener('seeked', r, { once: true }); sv.currentTime = t; });
+      const c = document.createElement('canvas'); c.width = w; c.height = h;
+      c.getContext('2d').drawImage(sv, 0, 0, w, h);
+      const b = document.createElement('button'); b.className = 'th'; b.dataset.f = f; b.title = 'Перейти к этому кадру';
+      const cap = document.createElement('div'); cap.className = 'cap mono';
+      cap.innerHTML = `<b>#${f}</b><span>${fmtShort(t - 0.5 / fps)}</span>`;
+      b.append(c, cap); b.onclick = () => goTo((f + 0.5) / fps);
+      grid.appendChild(b);
+    }
+    splitting = false; $('split').textContent = 'Разбить на кадры';
+    $('splitStatus').textContent = cancel ? 'Остановлено.' : 'Готово. Нажмите на кадр, чтобы перейти к нему.';
+    sv.removeAttribute('src'); sv.load();
+  };
+  $('clear').onclick = () => { $('grid').innerHTML = ''; $('splitStatus').textContent = ''; };
+
+  ctrls.forEach(id => $(id).disabled = true); $('clear').disabled = true;
+  loop();
+})();
+</script>
+</body>
+</html>
